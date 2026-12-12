@@ -151,7 +151,7 @@ publisher.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The fonts and the game art have their own terms: see [NOTICE](NOTICE).
 
 ---
 
