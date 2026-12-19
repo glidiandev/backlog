@@ -119,7 +119,8 @@ tree.
 
 `steamapps/libraryfolders.vdf` and `appmanifest_*.acf` (installed games), `userdata/<id>/config/localconfig.vdf`
 (playtime and last played, also for non-Steam shortcuts), `config/loginusers.vdf` (the last account and its persona
-name), `appcache/appinfo.vdf` (names and types, so tools, DLC and soundtracks are left out), `appcache/librarycache/`
+name), `appcache/appinfo.vdf` or the new Steam client's `appcache/appinfo/appinfo_??.vdf` shards (names and types,
+so tools, DLC and soundtracks are left out), `appcache/librarycache/`
 (art), `userdata/<id>/config/grid/` (your custom art, which wins), `userdata/<id>/config/shortcuts.vdf` (non-Steam
 games) and `userdata/<id>/760/remote/<appid>/screenshots/`. Only the persona name and per-game numbers and art leave
 Steam's folder; nothing else from its config is copied.

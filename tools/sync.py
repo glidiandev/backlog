@@ -23,7 +23,8 @@ What is read (nothing else, and nothing private is written out):
   steamapps/libraryfolders.vdf + appmanifest_*.acf    installed games
   userdata/<id>/config/localconfig.vdf                Playtime / LastPlayed per app
   config/loginusers.vdf                               which account logged in last, and its persona name
-  appcache/appinfo.vdf (binary)                       names and types (Game / Tool / ...) of apps not installed
+  appcache/appinfo/appinfo_??.vdf shards (new Steam clients), or appcache/appinfo.vdf (binary)
+                                                      names and types (Game / Tool / ...) of apps not installed
   appcache/librarycache/                              art (per-appid folders, hash subfolders, or the old flat names)
   userdata/<id>/config/grid/                          the user's own custom art (wins over Steam's)
   userdata/<id>/config/shortcuts.vdf (binary)         non-Steam games that have custom art
@@ -35,7 +36,7 @@ import argparse, hashlib, json, os, re, shutil, struct, sys, time, zlib
 
 STEAMID64_BASE = 76561197960265728
 KEEP_TYPES = {'game', 'demo', 'mod', 'beta'}
-# Used only when appinfo.vdf has no type for an app.
+# Used only when the appinfo files have no type for an app.
 NOT_GAME = re.compile(r'^proton\b|steamworks|steam linux runtime|redistributable|\bredist\b|soundtrack|\bost\b|'
                       r'\bsdk\b|dedicated server|^steamvr\b|^steam (?:controller|client|audio)|benchmark tool', re.I)
 NOT_GAME_IDS = {7, 760, 228980, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100, 2348590, 2805730, 3658110}
@@ -214,8 +215,20 @@ class BinKV:
                 return d, p
 
 
-def read_appinfo(path, wanted):
-    """appid -> (name, type) for the appids in `wanted`, from appcache/appinfo.vdf. Skips everything else fast."""
+def read_appinfo(appcache, wanted):
+    """appid -> (name, type) for the appids in `wanted`, from Steam's appcache. New Steam clients split the app
+    info into appcache/appinfo/appinfo_??.vdf shards; older ones have a single appcache/appinfo.vdf."""
+    shard_dir = os.path.join(appcache, 'appinfo')
+    try:
+        if any(re.fullmatch(r'appinfo_[0-9a-fA-F]{2}\.vdf', fn) for fn in os.listdir(shard_dir)):
+            return read_appinfo_shards(shard_dir, wanted)
+    except OSError:
+        pass
+    return read_appinfo_file(os.path.join(appcache, 'appinfo.vdf'), wanted)
+
+
+def read_appinfo_file(path, wanted):
+    """appid -> (name, type) for the appids in `wanted`, from a single appinfo.vdf. Skips everything else fast."""
     out = {}
     try:
         with open(path, 'rb') as f:
@@ -259,6 +272,66 @@ def read_appinfo(path, wanted):
     except (ValueError, IndexError, struct.error) as e:
         return out, 'stopped early (%s)' % e
     return out, 'ok'
+
+
+def read_appinfo_shards(dirpath, wanted):
+    """appid -> (name, type) for the appids in `wanted`, from the new Steam client's sharded appinfo files
+    (appcache/appinfo/appinfo_??.vdf, 'v42' format): each has a 44-byte header, an index of its apps (where their
+    data sits), a table of key names, then each app's binary KeyValues behind a 20-byte checksum."""
+    out = {}
+    try:
+        names = sorted(fn for fn in os.listdir(dirpath) if re.fullmatch(r'appinfo_[0-9a-fA-F]{2}\.vdf', fn))
+    except OSError:
+        return out, 'missing'
+    if not names:
+        return out, 'missing'
+    status = 'ok'
+    for fn in names:
+        try:
+            with open(os.path.join(dirpath, fn), 'rb') as f:
+                buf = f.read()
+        except OSError:
+            if status == 'ok':
+                status = 'some files unreadable'
+            continue
+        if len(buf) < 44 or struct.unpack_from('<I', buf, 0)[0] != 0x0756442A:
+            if status == 'ok':
+                status = 'unknown format in %s' % fn
+            continue
+        try:
+            count, index_len, key_count, key_table_len = struct.unpack_from('<4I', buf, 16)
+            keys = 44 + index_len
+            payload = keys + key_table_len
+            if payload > len(buf) or index_len < count * 16:
+                if status == 'ok':
+                    status = 'wrong header layout in %s' % fn
+                continue
+            strings, q = [], keys
+            for _ in range(key_count):
+                e = buf.index(b'\0', q)
+                strings.append(buf[q:e].decode('utf-8', 'replace'))
+                q = e + 1
+            kv = BinKV(buf, strings)
+            p = 44
+            for _ in range(count):
+                appid, offset, size, rest = struct.unpack_from('<4I', buf, p)
+                p += 16 + rest
+                if appid not in wanted or offset + size > len(buf) - payload or size < 20:
+                    continue
+                # root: { "appinfo" { "appid", "common" {...}, ... } }; stop once "common" is read.
+                q = payload + offset + 20  # past the checksum
+                t = buf[q]
+                k, q = kv.key(q + 1)
+                if t == T_SECTION:
+                    info, _ = kv.section(q, stop_after='common')
+                    common = get_ci(info, 'common') or {}
+                    name = get_ci(common, 'name')
+                    typ = get_ci(common, 'type')
+                    out[appid] = (name if isinstance(name, str) else None, typ.lower() if isinstance(typ, str) else None)
+        except (ValueError, IndexError, struct.error) as e:
+            if status == 'ok':
+                status = 'stopped early in %s (%s)' % (fn, e)
+    return out, status
 
 
 def read_shortcuts(path):
@@ -1000,8 +1073,8 @@ def main():
                 % (len(owned), key_from or 'test file', changed, added))
 
     wanted = set(installed) | set(played) | cached_ids | (api_owned if a.include_unplayed else set())
-    info, status = read_appinfo(os.path.join(steam, 'appcache', 'appinfo.vdf'), wanted)
-    log('appinfo.vdf: %s, %d of %d apps named' % (status, len(info), len(wanted)))
+    info, status = read_appinfo(os.path.join(steam, 'appcache'), wanted)
+    log('appinfo: %s, %d of %d apps named' % (status, len(info), len(wanted)))
 
     grid_dir = os.path.join(userdir, 'config', 'grid')
     grid_files = {fn.lower(): os.path.join(grid_dir, fn) for fn in os.listdir(grid_dir)} if os.path.isdir(grid_dir) else {}
