@@ -26,7 +26,7 @@ case "$1" in
         1 "1 minute" off 3 "3 minutes" off 5 "5 minutes" on 10 "10 minutes" off 15 "15 minutes" off 30 "30 minutes" off 2>/dev/null) || minutes=""
       minutes=$(printf '%s' "$minutes" | tr -d '" \n')
       clock=$(kdialog --title "Backlog" --radiolist "What should the corner of the screen show?" \
-        all "The time, the date, and your games and total hours" on \
+        all "Time, date, games and total hours" on \
         clock "Only the time and date" off \
         none "Nothing" off 2>/dev/null) || clock=""
       clock=$(printf '%s' "$clock" | tr -d '" \n')
