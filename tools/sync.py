@@ -217,14 +217,31 @@ class BinKV:
 
 def read_appinfo(appcache, wanted):
     """appid -> (name, type) for the appids in `wanted`, from Steam's appcache. New Steam clients split the app
-    info into appcache/appinfo/appinfo_??.vdf shards; older ones have a single appcache/appinfo.vdf."""
+    info into appcache/appinfo/appinfo_??.vdf shards; older ones have a single appcache/appinfo.vdf. Switching
+    between clients can leave the other kind behind, so the newer one wins and the older one only fills gaps."""
     shard_dir = os.path.join(appcache, 'appinfo')
+    single = os.path.join(appcache, 'appinfo.vdf')
+    found = []
     try:
-        if any(re.fullmatch(r'appinfo_[0-9a-fA-F]{2}\.vdf', fn) for fn in os.listdir(shard_dir)):
-            return read_appinfo_shards(shard_dir, wanted)
+        shards = [os.path.join(shard_dir, fn) for fn in os.listdir(shard_dir)
+                  if re.fullmatch(r'appinfo_[0-9a-fA-F]{2}\.vdf', fn)]
+        if shards:
+            found.append((max(os.path.getmtime(f) for f in shards), read_appinfo_shards, shard_dir))
     except OSError:
         pass
-    return read_appinfo_file(os.path.join(appcache, 'appinfo.vdf'), wanted)
+    try:
+        found.append((os.path.getmtime(single), read_appinfo_file, single))
+    except OSError:
+        pass
+    if not found:
+        return {}, 'missing'
+    found.sort(key=lambda f: f[0], reverse=True)
+    out, status = found[0][1](found[0][2], wanted)
+    for _, read, path in found[1:]:
+        for appid, entry in read(path, wanted)[0].items():
+            if not out.get(appid, (None, None))[0]:
+                out[appid] = entry
+    return out, status
 
 
 def read_appinfo_file(path, wanted):
@@ -235,6 +252,8 @@ def read_appinfo_file(path, wanted):
             buf = f.read()
     except OSError:
         return out, 'missing'
+    if len(buf) < 16:
+        return out, 'empty'
     magic = struct.unpack_from('<I', buf, 0)[0]
     p = 8
     strings = None

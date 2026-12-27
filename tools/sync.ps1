@@ -198,6 +198,7 @@ public static class BacklogVdf
         var wanted = new HashSet<uint>(wantedList);
         byte[] b;
         try { b = File.ReadAllBytes(path); } catch (Exception) { r.Status = "missing"; return r; }
+        if (b.Length < 16) { r.Status = "empty"; return r; }
         uint magic = BitConverter.ToUInt32(b, 0);
         int p = 8;
         var bin = new Bin { B = b };
@@ -733,11 +734,21 @@ $key = $null; $ApiKey = $null
 $wanted = @{}
 foreach ($h in @($installed, $played, $cached)) { foreach ($k in $h.Keys) { $wanted[[uint32]$k] = $true } }
 if ($IncludeUnplayed) { foreach ($k in $apiOwned.Keys) { $wanted[[uint32]$k] = $true } }
+# Switching between Steam clients can leave the other kind of file behind: the newer one wins, the older fills gaps.
+$ids = [uint32[]]@($wanted.Keys)
 $shardDir = Join-Path $steamDir 'appcache\appinfo'
-$ai = if ((Test-Path -LiteralPath $shardDir) -and (Get-ChildItem -LiteralPath $shardDir -Filter 'appinfo_??.vdf' -ErrorAction SilentlyContinue)) {
-  [BacklogVdf]::ReadAppInfoShards($shardDir, [uint32[]]@($wanted.Keys))
-} else {
-  [BacklogVdf]::ReadAppInfo((Join-Path $steamDir 'appcache\appinfo.vdf'), [uint32[]]@($wanted.Keys))
+$single = Join-Path $steamDir 'appcache\appinfo.vdf'
+$shards = @(Get-ChildItem -LiteralPath $shardDir -Filter 'appinfo_??.vdf' -File -ErrorAction SilentlyContinue)
+$singleFile = Get-Item -LiteralPath $single -ErrorAction SilentlyContinue
+$ai = [BacklogVdf]::ReadAppInfo($single, $ids)
+if ($shards.Count) {
+  $other = $ai
+  $ai = [BacklogVdf]::ReadAppInfoShards($shardDir, $ids)
+  $newestShard = ($shards | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+  if ($singleFile -and $singleFile.LastWriteTimeUtc -gt $newestShard) { $ai, $other = $other, $ai }
+  foreach ($id in @($other.Apps.Keys)) {
+    if (-not $ai.Apps.ContainsKey($id) -or -not $ai.Apps[$id][0]) { $ai.Apps[$id] = $other.Apps[$id] }
+  }
 }
 Log ("appinfo: {0}, {1} of {2} apps named" -f $ai.Status, $ai.Apps.Count, $wanted.Count)
 
