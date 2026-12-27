@@ -157,3 +157,6 @@ MIT. See [LICENSE](LICENSE). The fonts and the game art have their own terms: se
 
 Made by [Glidian](https://glidian.dev). Also by Glidian: [Home Deck](https://github.com/glidiandev/home-deck) and
 [KIDŌ](https://github.com/glidiandev/kido), two home screens for Android TV.
+
+I also design and build interfaces for games, handhelds and TVs. If you need someone for a project or a team, say
+hi at [hi@glidian.dev](mailto:hi@glidian.dev) :)
