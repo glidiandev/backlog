@@ -8,7 +8,8 @@
   which sets window.BACKLOG_LIBRARY. Big art and screenshots are scaled down and re-encoded with System.Drawing.
 
   Reads: steamapps\libraryfolders.vdf + appmanifest_*.acf (installed games), userdata\<id>\config\localconfig.vdf
-  (Playtime, LastPlayed), config\loginusers.vdf (last account, persona name), appcache\appinfo.vdf (names and types),
+  (Playtime, LastPlayed), config\loginusers.vdf (last account, persona name), appcache\appinfo\appinfo_??.vdf
+  shards (new Steam clients; older ones: appcache\appinfo.vdf) (names and types),
   appcache\librarycache\ (art), userdata\<id>\config\grid\ (your custom art, wins), userdata\<id>\config\shortcuts.vdf
   (non-Steam games with custom art), userdata\<id>\760\remote\<appid>\screenshots\, userdata\<id>\config\cloudstorage\
   and localconfig.vdf (the games you hid in Steam, left out unless config.js says showHidden: true).
@@ -233,6 +234,65 @@ public static class BacklogVdf
             }
         }
         catch (Exception e) { r.Status = "stopped early (" + e.Message + ")"; }
+        return r;
+    }
+
+    // The new Steam client splits appinfo into appcache\appinfo\appinfo_XX.vdf shards ('v42' format): a 44-byte
+    // header, an index of the apps (where their data sits), a table of key names, then each app's binary
+    // KeyValues behind a 20-byte checksum.
+    public static AppInfo ReadAppInfoShards(string dir, uint[] wantedList)
+    {
+        var r = new AppInfo();
+        var wanted = new HashSet<uint>(wantedList);
+        string[] files;
+        try { files = Directory.GetFiles(dir, "appinfo_??.vdf"); }
+        catch (Exception) { r.Status = "missing"; return r; }
+        Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+        if (files.Length == 0) { r.Status = "missing"; return r; }
+        foreach (var path in files)
+        {
+            byte[] b;
+            try { b = File.ReadAllBytes(path); }
+            catch (Exception) { if (r.Status == "ok") r.Status = "some files unreadable"; continue; }
+            uint magic = b.Length >= 4 ? BitConverter.ToUInt32(b, 0) : 0;
+            if (b.Length < 44 || magic != 0x0756442A)
+            { if (r.Status == "ok") r.Status = "unknown format in " + Path.GetFileName(path); continue; }
+            try
+            {
+                uint count = BitConverter.ToUInt32(b, 16);
+                uint indexLen = BitConverter.ToUInt32(b, 20);
+                long keyCount = BitConverter.ToUInt32(b, 24);
+                long keyTableLen = BitConverter.ToUInt32(b, 28);
+                long keys = 44 + indexLen, payload = keys + keyTableLen;
+                if (payload > b.Length || indexLen < count * 16L || keyCount > keyTableLen)
+                { if (r.Status == "ok") r.Status = "wrong header layout in " + Path.GetFileName(path); continue; }
+                var bin = new Bin { B = b, Strings = new string[keyCount] };
+                int q = (int)keys;
+                for (int i = 0; i < keyCount; i++) bin.Strings[i] = bin.CStr(ref q);
+                int p = 44;
+                for (int i = 0; i < count; i++)
+                {
+                    uint appid = BitConverter.ToUInt32(b, p);
+                    int offset = (int)BitConverter.ToUInt32(b, p + 4);
+                    int len = (int)BitConverter.ToUInt32(b, p + 8);
+                    int rest = (int)BitConverter.ToUInt32(b, p + 12);
+                    p += 16 + rest;
+                    if (!wanted.Contains(appid) || offset + len > b.Length - (int)payload || len < 20) continue;
+                    // past the checksum: the root key, then the "common" section holds name and type
+                    int v = (int)payload + offset + 20;
+                    byte t = b[v++];
+                    bin.Key(ref v);
+                    if (t == 0)
+                    {
+                        var info = bin.Section(ref v, "common");
+                        var name = Get(info, "common", "name") as string;
+                        var type = Get(info, "common", "type") as string;
+                        r.Apps[appid] = new string[] { name, type == null ? null : type.ToLowerInvariant() };
+                    }
+                }
+            }
+            catch (Exception e) { if (r.Status == "ok") r.Status = "stopped early in " + Path.GetFileName(path) + " (" + e.Message + ")"; }
+        }
         return r;
     }
 
@@ -673,8 +733,13 @@ $key = $null; $ApiKey = $null
 $wanted = @{}
 foreach ($h in @($installed, $played, $cached)) { foreach ($k in $h.Keys) { $wanted[[uint32]$k] = $true } }
 if ($IncludeUnplayed) { foreach ($k in $apiOwned.Keys) { $wanted[[uint32]$k] = $true } }
-$ai = [BacklogVdf]::ReadAppInfo((Join-Path $steamDir 'appcache\appinfo.vdf'), [uint32[]]@($wanted.Keys))
-Log ("appinfo.vdf: {0}, {1} of {2} apps named" -f $ai.Status, $ai.Apps.Count, $wanted.Count)
+$shardDir = Join-Path $steamDir 'appcache\appinfo'
+$ai = if ((Test-Path -LiteralPath $shardDir) -and (Get-ChildItem -LiteralPath $shardDir -Filter 'appinfo_??.vdf' -ErrorAction SilentlyContinue)) {
+  [BacklogVdf]::ReadAppInfoShards($shardDir, [uint32[]]@($wanted.Keys))
+} else {
+  [BacklogVdf]::ReadAppInfo((Join-Path $steamDir 'appcache\appinfo.vdf'), [uint32[]]@($wanted.Keys))
+}
+Log ("appinfo: {0}, {1} of {2} apps named" -f $ai.Status, $ai.Apps.Count, $wanted.Count)
 
 $gridDir = Join-Path $userDir 'config\grid'
 $grid = @{}
