@@ -103,6 +103,7 @@ Every line is explained there. The ones people change most:
 | `featured` | Your favorites. The whole library still fills the scenes, but only these games take the spotlight and make Mosaic's pictures. |
 | `library.exclude` | Games to never show, by name or app id. |
 | `library.showHidden` | The games you hid in Steam are left out of Backlog too, screenshots included. Set it to `true` to show them anyway. |
+| `library.showPrivate` | The same, for the games you marked as private in Steam. |
 | `library.minMinutes` | Skip games with less playtime than this. `1` shows only games you've played. |
 | `library.merge` | Show several entries as one game with the hours added up. Entries with the same name join on their own. |
 | `extraGames` | Games Steam doesn't know about, with your own art. |

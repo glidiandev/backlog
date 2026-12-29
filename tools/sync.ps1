@@ -12,7 +12,8 @@
   shards (new Steam clients; older ones: appcache\appinfo.vdf) (names and types),
   appcache\librarycache\ (art), userdata\<id>\config\grid\ (your custom art, wins), userdata\<id>\config\shortcuts.vdf
   (non-Steam games with custom art), userdata\<id>\760\remote\<appid>\screenshots\, userdata\<id>\config\cloudstorage\
-  and localconfig.vdf (the games you hid in Steam, left out unless config.js says showHidden: true).
+  and localconfig.vdf (the games you hid in Steam or marked as private, left out unless config.js says
+  showHidden: true or showPrivate: true).
 
   Optional online refresh: with your own Steam Web API key (-ApiKey, STEAM_API_KEY, or
   %APPDATA%\backlog\steam-api-key.txt), playtime and last played come from Steam for every device, games played only
@@ -901,24 +902,54 @@ function Get-HiddenApps([string]$dir, $localConfig) {
   return $out
 }
 
-# True when the installed config.js turns showHidden on (library: { ..., showHidden: true }). Lines that are comments
-# don't count; a missing or unreadable config.js means off.
-function Test-ShowHidden([string]$dir) {
+# App ids of the games marked as private in Steam (Manage > Mark as Private), a separate setting from hiding. Steam
+# keeps them in localconfig.vdf, under WebStorage: "PrivateApps_<account>" "[220,400]". Anything unreadable adds nothing.
+function Get-PrivateApps($localConfig) {
+  $out = @{}
+  try {
+    $store = Find-VdfValue $localConfig 'WebStorage'
+    if ($store -is [System.Collections.IDictionary]) {
+      foreach ($k in @($store.Keys)) {
+        if ($k -notlike 'PrivateApps_*' -or $store[$k] -isnot [string]) { continue }
+        foreach ($x in [regex]::Matches($store[$k], '\d+')) {
+          $n = [decimal]$x.Value
+          if ($n -gt 0 -and $n -le 4294967295) { $out[[uint32]$n] = $true }
+        }
+      }
+    }
+  } catch {}
+  return $out
+}
+
+# True when the installed config.js turns this library setting on (library: { ..., showHidden: true }). Lines that are
+# comments don't count; a missing or unreadable config.js means off.
+function Test-Setting([string]$dir, [string]$name) {
   $path = Join-Path $dir 'config.js'
   if (-not (Test-Path -LiteralPath $path)) { return $false }
   try { $text = [IO.File]::ReadAllText($path) } catch { return $false }
   $text = [regex]::Replace($text, '(?m)^\s*//.*$', '')
-  return [regex]::IsMatch($text, '\bshowHidden\s*:\s*true\b')
+  return [regex]::IsMatch($text, ('\b{0}\s*:\s*true\b' -f $name))
 }
 
 # Games hidden in Steam stay hidden here too, unless config.js says showHidden: true.
-if (Test-ShowHidden $targetDir) {
+if (Test-Setting $targetDir 'showHidden') {
   $hidden = @{}
   Log 'Hidden in Steam: shown (showHidden is on in config.js)'
 } else {
   $hidden = Get-HiddenApps $userDir $localConfig
   $kept = @($games | Where-Object { -not $hidden[[uint32]$_.appid] })
   if ($kept.Count -lt $games.Count) { Log ("Hidden in Steam: {0} left out (showHidden in config.js shows them)" -f ($games.Count - $kept.Count)) }
+  $games = $kept
+}
+
+# Private games too, unless config.js says showPrivate: true.
+if (Test-Setting $targetDir 'showPrivate') {
+  $private = @{}
+  Log 'Private in Steam: shown (showPrivate is on in config.js)'
+} else {
+  $private = Get-PrivateApps $localConfig
+  $kept = @($games | Where-Object { -not $private[[uint32]$_.appid] })
+  if ($kept.Count -lt $games.Count) { Log ("Private in Steam: {0} left out (showPrivate in config.js shows them)" -f ($games.Count - $kept.Count)) }
   $games = $kept
 }
 
@@ -1071,7 +1102,7 @@ if ($MaxScreenshots -gt 0 -and (Test-Path -LiteralPath $remote)) {
   $found = New-Object System.Collections.ArrayList
   foreach ($d in Get-ChildItem -LiteralPath $remote -Directory | Where-Object { $_.Name -match '^\d+$' }) {
     $shotId = ToAppId $d.Name
-    if ($shotId -lt 0 -or $hidden[[uint32]$shotId]) { continue }
+    if ($shotId -lt 0 -or $hidden[[uint32]$shotId] -or $private[[uint32]$shotId]) { continue }
     $sd = Join-Path $d.FullName 'screenshots'
     if (-not (Test-Path -LiteralPath $sd)) { continue }
     foreach ($f in Get-ChildItem -LiteralPath $sd -File | Where-Object { $_.Extension -match '^\.(jpe?g|png)$' }) {

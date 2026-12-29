@@ -30,6 +30,8 @@ What is read (nothing else, and nothing private is written out):
   userdata/<id>/config/shortcuts.vdf (binary)         non-Steam games that have custom art
   userdata/<id>/config/cloudstorage/                  the games you hid in Steam (non-Steam ones: in localconfig.vdf),
                                                       left out unless config.js says showHidden: true
+  userdata/<id>/config/localconfig.vdf                the games you marked as private, left out unless config.js says
+                                                      showPrivate: true
   userdata/<id>/760/remote/<appid>/screenshots/       screenshots (newest N)
 """
 import argparse, hashlib, json, os, re, shutil, struct, sys, time, zlib
@@ -555,16 +557,16 @@ def find_ci(d, key):
     return None
 
 
-def shows_hidden(target):
-    """True when the installed config.js turns showHidden on (library: { ..., showHidden: true }). Lines that are
-    comments don't count; a missing or unreadable config.js means off."""
+def setting_on(target, name):
+    """True when the installed config.js turns this library setting on (library: { ..., showHidden: true }). Lines
+    that are comments don't count; a missing or unreadable config.js means off."""
     try:
         with open(os.path.join(target, 'config.js'), encoding='utf-8') as f:
             text = f.read()
     except OSError:
         return False
     text = re.sub(r'(?m)^\s*//.*$', '', text)
-    return re.search(r'\bshowHidden\s*:\s*true\b', text) is not None
+    return re.search(r'\b%s\s*:\s*true\b' % name, text) is not None
 
 
 def hidden_apps(userdir, localconfig):
@@ -595,11 +597,23 @@ def hidden_apps(userdir, localconfig):
     return out
 
 
+def private_apps(localconfig):
+    """App ids of the games marked as private in Steam (Manage > Mark as Private), a separate setting from hiding.
+    Steam keeps them in localconfig.vdf, under WebStorage: "PrivateApps_<account>" "[220,400]". Anything unreadable
+    adds nothing."""
+    out = set()
+    store = get_ci(get_ci(localconfig, 'UserLocalConfigStore') or localconfig, 'WebStorage')
+    for key, value in store.items() if isinstance(store, dict) else ():
+        if key.lower().startswith('privateapps_') and isinstance(value, str):
+            out |= {int(n) for n in re.findall(r'\d+', value) if 0 < int(n) <= 0xFFFFFFFF}
+    return out
+
+
 SHOT_NAME = re.compile(r'^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_\d+\.(?:jpe?g|png)$', re.I)
 
 
 def screenshots(userdir, limit, skip=frozenset()):
-    """The newest `limit` screenshots, leaving out the games in `skip` (the ones hidden in Steam)."""
+    """The newest `limit` screenshots, leaving out the games in `skip` (hidden or private in Steam)."""
     base = os.path.join(userdir, '760', 'remote')
     found = []
     if not os.path.isdir(base):
@@ -1142,7 +1156,7 @@ def main():
         log('Non-Steam games: %d of %d kept (custom art or played)' % (ns, len(shortcuts)))
 
     # Games hidden in Steam stay hidden here too, unless config.js says showHidden: true.
-    if shows_hidden(target):
+    if setting_on(target, 'showHidden'):
         hidden = set()
         log('Hidden in Steam: shown (showHidden is on in config.js)')
     else:
@@ -1150,6 +1164,17 @@ def main():
         kept = [g for g in games if g['appid'] not in hidden]
         if len(kept) < len(games):
             log('Hidden in Steam: %d left out (showHidden in config.js shows them)' % (len(games) - len(kept)))
+        games = kept
+
+    # Private games too, unless config.js says showPrivate: true.
+    if setting_on(target, 'showPrivate'):
+        private = set()
+        log('Private in Steam: shown (showPrivate is on in config.js)')
+    else:
+        private = private_apps(lc)
+        kept = [g for g in games if g['appid'] not in private]
+        if len(kept) < len(games):
+            log('Private in Steam: %d left out (showPrivate in config.js shows them)' % (len(games) - len(kept)))
         games = kept
 
     games.sort(key=lambda g: (g['lastPlayed'], g['playtime']), reverse=True)
@@ -1268,7 +1293,7 @@ def main():
         log('Store art: %d images for games this computer never showed; %d games had none' % (fetched, len(dropped)))
 
     shots = []
-    for s in screenshots(userdir, max(0, a.max_screenshots), hidden):
+    for s in screenshots(userdir, max(0, a.max_screenshots), hidden | private):
         stem = '%d_%s' % (s['appid'], os.path.splitext(os.path.basename(s['src']))[0])
         name = put(s['src'], 'shots', stem)
         total += os.path.getsize(os.path.join(lib, 'shots', name))
