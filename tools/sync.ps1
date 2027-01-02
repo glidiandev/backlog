@@ -455,7 +455,7 @@ function Find-Steam {
   try { $c += ((Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath -replace '/', '\') } catch {}
   $c += 'C:\Program Files (x86)\Steam'
   foreach ($p in $c) {
-    if ($p -and ((Test-Path -LiteralPath (Join-Path $p 'steamapps')) -or (Test-Path -LiteralPath (Join-Path $p 'userdata')))) {
+    if ($p -and (Test-Path -LiteralPath $p) -and ((Test-Path -LiteralPath (Join-Path $p 'steamapps')) -or (Test-Path -LiteralPath (Join-Path $p 'userdata')))) {
       return (Resolve-Path -LiteralPath $p).ProviderPath
     }
   }
@@ -641,6 +641,7 @@ foreach ($k in @($lfRoot.Keys)) {
 $installed = @{}
 $seenRoots = @{}
 foreach ($r in $roots) {
+  if (-not (Test-Path -LiteralPath $r)) { continue }
   $sa = Join-Path $r 'steamapps'
   if (-not (Test-Path -LiteralPath $sa)) { continue }
   $key = (Resolve-Path -LiteralPath $sa).ProviderPath.ToLowerInvariant()
